@@ -59,6 +59,18 @@ RUN sed -i -E 's/^(\s*)(from comfy\.model_management import .*)lowvram_available
         ComfyUI-MultiGPU/distorch_2.py && \
     python -m py_compile ComfyUI-MultiGPU/distorch_2.py
 
+# Correctif : "CUDA error: an illegal memory access" quand un modèle tourne sur un autre GPU
+# que le principal (ex. text encoder sur cuda:2) et que le P2P est indisponible (cartes GeForce).
+# La protection DLPack de MultiGPU prend le GPU principal (cuda:0) comme GPU d'exécution et y
+# recopie les tenseurs, alors que comfy_kitchen lance ses kernels sur le GPU du tenseur (cuda:2) :
+# le kernel reçoit des pointeurs vers la mémoire d'un autre GPU -> plantage.
+# On utilise le GPU du tenseur comme GPU d'exécution : plus de recopie, tout reste sur le même GPU.
+# Le build échoue si le patch ne s'applique pas.
+RUN sed -i -E 's/^(\s*)exec_device = get_current_device\(\)$/\1exec_device = tensor_device  # patch dockerfile/' \
+        ComfyUI-MultiGPU/__init__.py && \
+    grep -q "exec_device = tensor_device  # patch dockerfile" ComfyUI-MultiGPU/__init__.py && \
+    python -m py_compile ComfyUI-MultiGPU/__init__.py
+    
 # Correctif : MultiGPU (p2p_registry.py) charge "libcudart.so" via ctypes, nom SANS version.
 # Ni l'image runtime ni les wheels pip ne fournissent ce nom (seulement libcudart.so.13),
 # d'où "OSError: libcudart.so: cannot open shared object file".
