@@ -58,7 +58,21 @@ RUN git clone https://github.com/pollockjj/ComfyUI-MultiGPU.git ComfyUI-MultiGPU
 RUN sed -i -E 's/^(\s*)(from comfy\.model_management import .*)lowvram_available, (.*)$/\1\2\3\n\1lowvram_available = True/' \
         ComfyUI-MultiGPU/distorch_2.py && \
     python -m py_compile ComfyUI-MultiGPU/distorch_2.py
-    
+
+# Correctif : MultiGPU (p2p_registry.py) charge "libcudart.so" via ctypes, nom SANS version.
+# Ni l'image runtime ni les wheels pip ne fournissent ce nom (seulement libcudart.so.13),
+# d'où "OSError: libcudart.so: cannot open shared object file".
+# On crée le nom manquant vers la copie déjà utilisée par torch (une seule libcudart en mémoire),
+# dans un dossier dédié enregistré auprès du linker : marche quel que soit l'utilisateur ou l'env.
+# Le build échoue ici si la bibliothèque est introuvable, plutôt qu'au premier rendu.
+RUN CUDART="$(find /opt/venv /usr/local/cuda/ -name 'libcudart.so.[0-9]*' -print -quit 2>/dev/null)" && \
+    test -n "$CUDART" && \
+    mkdir -p /opt/cudart-shim && \
+    ln -sf "$CUDART" /opt/cudart-shim/libcudart.so && \
+    echo /opt/cudart-shim > /etc/ld.so.conf.d/zz-cudart-shim.conf && \
+    ldconfig && \
+    python -c "import ctypes; ctypes.CDLL('libcudart.so'); print('libcudart.so OK ->', '$CUDART')"
+   
 # node for llm api
 RUN git clone https://github.com/veka-server/ComfyUI-OpenAI-Compat-LLM-Node;
 RUN pip install -r /app/comfyui/custom_nodes/ComfyUI-OpenAI-Compat-LLM-Node/requirements.txt ;
