@@ -46,19 +46,33 @@ RUN pip install --upgrade pip && \
 WORKDIR /app/comfyui/custom_nodes
 
 # Add support for GGUF
-#RUN git clone https://github.com/molbal/ComfyUI-GGUF ComfyUI-GGUF ;
-#RUN pip install -r /app/comfyui/custom_nodes/ComfyUI-GGUF/requirements.txt ;
+RUN git clone https://github.com/molbal/ComfyUI-GGUF ComfyUI-GGUF ;
+RUN pip install -r /app/comfyui/custom_nodes/ComfyUI-GGUF/requirements.txt ;
 
 # add support multi GPU
-#RUN git clone https://github.com/pollockjj/ComfyUI-MultiGPU.git ComfyUI-MultiGPU ;
+RUN git clone https://github.com/pollockjj/ComfyUI-MultiGPU.git ComfyUI-MultiGPU ;
 
 # Correctif : ComfyUI a retiré lowvram_available de comfy.model_management,
 # mais MultiGPU l'importe encore dans distorch_2.py.
 # Sans effet si MultiGPU corrige l'import en amont.
-#RUN sed -i -E 's/^(\s*)(from comfy\.model_management import .*)lowvram_available, (.*)$/\1\2\3\n\1lowvram_available = True/' \
-#        ComfyUI-MultiGPU/distorch_2.py && \
-#    python -m py_compile ComfyUI-MultiGPU/distorch_2.py
+RUN sed -i -E 's/^(\s*)(from comfy\.model_management import .*)lowvram_available, (.*)$/\1\2\3\n\1lowvram_available = True/' \
+        ComfyUI-MultiGPU/distorch_2.py && \
+    python -m py_compile ComfyUI-MultiGPU/distorch_2.py
 
+# Correctif : "guarded_load_list() got an unexpected keyword argument 'modules'"
+# Depuis le 15/12/2026, ComfyUI passe un paramètre `modules` à _load_list,
+# que la version de remplacement de MultiGPU ne connaît pas.
+# On accepte ce paramètre et on le transmet à la fonction d'origine de ComfyUI.
+# Le build échoue si le patch ne s'applique pas.
+RUN sed -i -E \
+        -e 's/^(\s*)def guarded_load_list\(self, for_dynamic=False, default_device=None\):$/\1def guarded_load_list(self, for_dynamic=False, default_device=None, **kwargs):/' \
+        -e 's/^(\s*)return original\(self, for_dynamic=for_dynamic, default_device=default_device\)$/\1return original(self, for_dynamic=for_dynamic, default_device=default_device, **kwargs)/' \
+        -e 's/^(\s*)if _graph_requires_guard\(self\.model\):$/\1if kwargs.get("modules") is None and _graph_requires_guard(self.model):/' \
+        ComfyUI-MultiGPU/clip_dynamic_load_list_guard.py && \
+    test "$(grep -c '\*\*kwargs' ComfyUI-MultiGPU/clip_dynamic_load_list_guard.py)" -eq 3 && \
+    grep -q 'if kwargs.get("modules") is None and' ComfyUI-MultiGPU/clip_dynamic_load_list_guard.py && \
+    python -m py_compile ComfyUI-MultiGPU/clip_dynamic_load_list_guard.py
+    
 # Correctif : "CUDA error: an illegal memory access" quand un modèle tourne sur un autre GPU
 # que le principal (ex. text encoder sur cuda:2) et que le P2P est indisponible (cartes GeForce).
 # La protection DLPack de MultiGPU prend le GPU principal (cuda:0) comme GPU d'exécution et y
@@ -66,10 +80,10 @@ WORKDIR /app/comfyui/custom_nodes
 # le kernel reçoit des pointeurs vers la mémoire d'un autre GPU -> plantage.
 # On utilise le GPU du tenseur comme GPU d'exécution : plus de recopie, tout reste sur le même GPU.
 # Le build échoue si le patch ne s'applique pas.
-#RUN sed -i -E 's/^(\s*)exec_device = get_current_device\(\)$/\1exec_device = tensor_device  # patch dockerfile/' \
-#        ComfyUI-MultiGPU/__init__.py && \
-#    grep -q "exec_device = tensor_device  # patch dockerfile" ComfyUI-MultiGPU/__init__.py && \
-#    python -m py_compile ComfyUI-MultiGPU/__init__.py
+RUN sed -i -E 's/^(\s*)exec_device = get_current_device\(\)$/\1exec_device = tensor_device  # patch dockerfile/' \
+        ComfyUI-MultiGPU/__init__.py && \
+    grep -q "exec_device = tensor_device  # patch dockerfile" ComfyUI-MultiGPU/__init__.py && \
+    python -m py_compile ComfyUI-MultiGPU/__init__.py
     
 # Correctif : MultiGPU (p2p_registry.py) charge "libcudart.so" via ctypes, nom SANS version.
 # Ni l'image runtime ni les wheels pip ne fournissent ce nom (seulement libcudart.so.13),
@@ -77,13 +91,13 @@ WORKDIR /app/comfyui/custom_nodes
 # On crée le nom manquant vers la copie déjà utilisée par torch (une seule libcudart en mémoire),
 # dans un dossier dédié enregistré auprès du linker : marche quel que soit l'utilisateur ou l'env.
 # Le build échoue ici si la bibliothèque est introuvable, plutôt qu'au premier rendu.
-#RUN CUDART="$(find /opt/venv /usr/local/cuda/ -name 'libcudart.so.[0-9]*' -print -quit 2>/dev/null)" && \
-#    test -n "$CUDART" && \
-#    mkdir -p /opt/cudart-shim && \
-#    ln -sf "$CUDART" /opt/cudart-shim/libcudart.so && \
-#    echo /opt/cudart-shim > /etc/ld.so.conf.d/zz-cudart-shim.conf && \
-#    ldconfig && \
-#    python -c "import ctypes; ctypes.CDLL('libcudart.so'); print('libcudart.so OK ->', '$CUDART')"
+RUN CUDART="$(find /opt/venv /usr/local/cuda/ -name 'libcudart.so.[0-9]*' -print -quit 2>/dev/null)" && \
+    test -n "$CUDART" && \
+    mkdir -p /opt/cudart-shim && \
+    ln -sf "$CUDART" /opt/cudart-shim/libcudart.so && \
+    echo /opt/cudart-shim > /etc/ld.so.conf.d/zz-cudart-shim.conf && \
+    ldconfig && \
+    python -c "import ctypes; ctypes.CDLL('libcudart.so'); print('libcudart.so OK ->', '$CUDART')"
    
 # node for llm api
 RUN git clone https://github.com/veka-server/ComfyUI-OpenAI-Compat-LLM-Node;
